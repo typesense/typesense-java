@@ -2,13 +2,23 @@
 
 Java client library for accessing the HTTP API of [Typesense](https://typesense.org) search engine.
 
+[Typesense](https://typesense.org) is an open source search engine for developers and AI agents. It combines typo-tolerant keyword search with vector, semantic, hybrid, and geo search through one REST API. The quickest way to get a server is [Typesense Cloud](https://cloud.typesense.org), which runs it as a managed cluster. The server is open source, so you can also self-host it.
+
+## Documentation
+
+- [Typesense API reference](https://typesense.org/docs/latest/api/): every endpoint, with Java examples.
+- [Java client reference](https://javadoc.io/doc/org.typesense/typesense-java): the generated Javadoc on javadoc.io.
+- [Build a search application](https://typesense.org/docs/guide/building-a-search-application.html): a walk-through from creating a collection to the first search.
+- [llms.txt](https://typesense.org/docs/llms.txt): an index of the documentation for LLMs and coding agents. [llms-full.txt](https://typesense.org/docs/llms-full.txt) has the whole documentation in one file.
+- Markdown with only Java samples: on docs pages that have code samples, replace `.html` with `.java.md`, for example [search.java.md](https://typesense.org/docs/latest/api/search.java.md).
+
 ## Installation
 
 The client is available on Maven central:
 
 ```groovy
 dependencies {
-    implementation 'org.typesense:typesense-java:1.3.0'
+    implementation 'org.typesense:typesense-java:2.1.0'
 }
 ```
 
@@ -16,11 +26,14 @@ dependencies {
 <dependency>
     <groupId>org.typesense</groupId>
     <artifactId>typesense-java</artifactId>
-    <version>1.3.0</version>
+    <version>2.1.0</version>
 </dependency>
 ```
 
 ```java
+import java.time.Duration;
+import java.util.*;
+
 import org.typesense.api.*;
 import org.typesense.model.*;
 import org.typesense.resources.*;
@@ -29,6 +42,22 @@ import org.typesense.resources.*;
 ## Compatibility
 `typesense-java` is compatible with Java versions 8+ and Android SDK versions 26+
 
+## Get a Typesense server
+
+To use this client you need a Typesense host and an API key.
+
+- **Typesense Cloud:** a managed cluster, with no servers to run or upgrade. [Create a cluster](https://cloud.typesense.org), then generate API keys from the cluster's page. Your nodes look like `xxx.a1.typesense.net`, on port `443` over `https`. A new account can start with a free-tier cluster.
+- **Self-hosted:** run the open source server on your own infrastructure. With Docker:
+
+  ```shell
+  docker run -p 127.0.0.1:8108:8108 -v "$(pwd)/typesense-data:/data" typesense/typesense:30.2 \
+    --data-dir /data --api-key=xyz --enable-cors
+  ```
+
+  Your node is then `localhost`, on port `8108` over `http`. See the [installation guide](https://typesense.org/docs/guide/install-typesense.html) for packages and binaries.
+
+Both run the same server and API, so this client works the same with either.
+
 ## Usage
 
 ### Create a new client
@@ -36,13 +65,13 @@ import org.typesense.resources.*;
 List<Node> nodes = new ArrayList<>();
 nodes.add(
   new Node(
-    "http",       // For Typesense Cloud use https
-    "localhost",  // For Typesense Cloud use xxx.a1.typesense.net
-    "8108"        // For Typesense Cloud use 443
+    "https",                // local server: "http"
+    "xxx.a1.typesense.net", // local server: "localhost"
+    "443"                   // local server: "8108"
   )
 );
 
-Configuration configuration = new Configuration(nodes, Duration.ofSeconds(2),"<API_KEY>");
+Configuration configuration = new Configuration(nodes, Duration.ofSeconds(2), "YOUR_API_KEY");
 
 Client client = new Client(configuration);
  ```
@@ -92,12 +121,12 @@ client.collections("Countries").documents().upsert(hmap);
 ### Import batch of documents
 ```java
 ImportDocumentsParameters queryParameters = new ImportDocumentsParameters();
-queryParameters.action("create");
+queryParameters.action(IndexAction.CREATE);
 
 String documentList = "{\"countryName\": \"India\", \"capital\": \"Washington\", \"gdp\": 5215}\n" +
                       "{\"countryName\": \"Iran\", \"capital\": \"London\", \"gdp\": 5215}";
 // Import your document as JSONL string from a file.
-client.collections("Countries").documents().import_(documentList, queryParameters)
+client.collections("Countries").documents().import_(documentList, queryParameters);
 ```
 
 ### Search in a collection
@@ -131,6 +160,8 @@ client.collections("Countries").documents("28").delete();
 DeleteDocumentsParameters deleteDocumentsParameters = new DeleteDocumentsParameters();
 deleteDocumentsParameters.filterBy("gdp:=[2,8]");
 deleteDocumentsParameters.batchSize(10);
+
+client.collections("Countries").documents().delete(deleteDocumentsParameters);
 ```
 
 ### Retrieve a collection
@@ -154,59 +185,44 @@ client.collections("Countries").documents().export();
 ```
 
 ### Create an analytics rule
+An analytics rule tells the server which events to record for a collection. This rule records click events on `Countries`. `create` takes a list, so one request can create several rules.
 ```java
-AnalyticsRuleSchema analyticsRule = new AnalyticsRuleSchema();
-analyticsRule.setName("popular-queries");
-analyticsRule.setType(AnalyticsRuleSchema.TypeEnum.POPULAR_QUERIES);
-analyticsRule.setParams(new AnalyticsRuleParameters()
-        .source(new AnalyticsRuleParametersSource()
-                .collections(Arrays.asList("Countries")))
-        .destination(new AnalyticsRuleParametersDestination()
-                .collection("top_searches")));
+AnalyticsRuleCreate analyticsRule = new AnalyticsRuleCreate()
+        .name("country-clicks")
+        .type(AnalyticsRuleType.LOG)
+        .eventType("click")
+        .collection("Countries");
 
-client.analytics().rules().create(analyticsRule);
+client.analytics().rules().create(Arrays.asList(analyticsRule));
 ```
 
-### Upsert an analytics rule
-```java
-AnalyticsRuleUpsertSchema analyticsRule = new AnalyticsRuleUpsertSchema()
-        .type(AnalyticsRuleUpsertSchema.TypeEnum.NOHITS_QUERIES)
-        .params(new AnalyticsRuleParameters()
-                .source(new AnalyticsRuleParametersSource()
-                        .collections(Arrays.asList("Countries")))
-                .destination(new AnalyticsRuleParametersDestination()
-                        .collection("failed_searches")));
-
-client.analytics().rules().upsert("failed-searches", analyticsRule);
-```
+`AnalyticsRuleType.COUNTER`, `AnalyticsRuleType.POPULAR_QUERIES` and `AnalyticsRuleType.NOHITS_QUERIES` need `params` as well. See [analytics and query suggestions](https://typesense.org/docs/latest/api/analytics-query-suggestions.html) for what each type records.
 
 ### Retrieve all analytics rules
 ```java
-AnalyticsRulesRetrieveSchema rules = client.analytics().rules().retrieve();
+List<org.typesense.model.AnalyticsRule> rules = client.analytics().rules().retrieve();
 ```
 
 ### Retrieve a single analytics rule
 ```java
-AnalyticsRuleSchema rule = client.analytics().rules("failed-searches").retrieve();
+org.typesense.model.AnalyticsRule rule = client.analytics().rules("country-clicks").retrieve();
+```
+
+### Create an analytics event
+```java
+AnalyticsEvent analyticsEvent = new AnalyticsEvent()
+        .name("country-clicks")
+        .eventType("click")
+        .data(new AnalyticsEventData()
+                .docId("28")
+                .userId("user_456"));
+
+client.analytics().events().create(analyticsEvent);
 ```
 
 ### Delete an analytics rule
 ```java
-client.analytics().rules("failed-searches").delete();
-```
-
-#### Create an analytics event
-```java
-AnalyticsEventCreateSchema analyticsEvent = new AnalyticsEventCreateSchema()
-        .type("conversion")
-        .name("purchase_made")
-        .data(Map.of(
-                "product_id", "123",
-                "user_id", "user_456",
-                "amount", "99.99"
-        ));
-
-client.analytics().events().create(analyticsEvent);
+client.analytics().rules("country-clicks").delete();
 ```
 
 ### Upsert a stopwords set
@@ -267,7 +283,7 @@ client.keys().create(apiKeySchema);
 
 ### Retrieve an API key
 ```java
-client.keys("6").retrieve();
+client.keys(6L).retrieve();
 ```
 
 ### List all the API keys
@@ -277,40 +293,36 @@ client.keys().retrieve();
 
 ### Delete an API keys
 ```java
-client.keys("6").delete();
+client.keys(6L).delete();
 ```
 
-### Create or update an override
+### Create or update a curation set
+A curation set holds rules that pin or hide documents for matching queries. The server applies a curation set to each collection that lists it in `curation_sets`. See [curation](https://typesense.org/docs/latest/api/curation.html) for the rule options.
 ```java
-SearchOverrideSchema searchOverrideSchema = new SearchOverrideSchema();
+CurationItemCreateSchema curationItem = new CurationItemCreateSchema()
+        .id("new-york")
+        .rule(new CurationRule().query("new york").match(CurationRule.MatchEnum.EXACT))
+        .includes(Arrays.asList(
+                new CurationInclude().id("422").position(1),
+                new CurationInclude().id("54").position(2)))
+        .excludes(Arrays.asList(new CurationExclude().id("287")));
 
-List<SearchOverrideInclude> searchOverrideIncludes = new ArrayList<>();
-searchOverrideIncludes.add(new SearchOverrideInclude().id("422").position(1));
-searchOverrideIncludes.add(new SearchOverrideInclude().id("54").position(2));
-
-List<SearchOverrideExclude> searchOverrideExcludes = new ArrayList<>();
-searchOverrideExcludes.add(new SearchOverrideExclude().id("287"));
-
-searchOverrideSchema.rule(new SearchOverrideRule().query("new york").match("exact"))
-                    .includes(searchOverrideIncludes)
-                    .excludes(searchOverrideExcludes);
-
-client.collections("Countries").overrides().upsert("new-york", searchOverrideSchema)
+client.curationSets().upsert("country-curations", new CurationSetCreateSchema().items(Arrays.asList(curationItem)));
 ```
 
-### Retrieve an Alias
+### Retrieve a curation set
 ```java
-client.collections("Countries").overrides("new-york").retrieve();
+client.curationSet("country-curations").retrieve();
 ```
 
-### List all overrides
+### List all curation sets
 ```java
-client.collections("Countries").overrides().retrieve();
+client.curationSets().retrieve();
 ```
 
-### Delete an override
+### Delete a curation set
 ```java
-client.collections("Countries").overrides("new-york").delete();
+client.curationSet("country-curations").delete();
 ```
 
 ### Upsert an Alias
@@ -318,7 +330,7 @@ client.collections("Countries").overrides("new-york").delete();
 CollectionAliasSchema collectionAliasSchema = new CollectionAliasSchema();
 collectionAliasSchema.collectionName("Countries");
 
-client.aliases().upsert("countries2", collectionAliasSchema)
+client.aliases().upsert("countries2", collectionAliasSchema);
 ```
 
 ### Retrieve an Alias
@@ -336,36 +348,42 @@ client.aliases().retrieve();
 client.aliases("countries2").delete();
 ```
 
-### Upsert a multi-way synonym
+### Create or update a synonym set
+A synonym set holds synonym rules. This one has a multi-way rule and a one-way rule, where a search for `europe` also matches the three countries. See [synonyms](https://typesense.org/docs/latest/api/synonyms.html) for the rule options.
 ```java
-SearchSynonymSchema synonym = new SearchSynonymSchema();
-synonym.addSynonymsItem("France").addSynonymsItem("Germany").addSynonymsItem("Sweden");
+SynonymItemSchema multiWay = new SynonymItemSchema()
+        .id("country-synonyms")
+        .synonyms(Arrays.asList("France", "Germany", "Sweden"));
+SynonymItemSchema oneWay = new SynonymItemSchema()
+        .id("continent-synonyms")
+        .root("europe")
+        .synonyms(Arrays.asList("France", "Germany", "Sweden"));
 
-client.collections("Countries").synonyms().upsert("country-synonyms",synonym)
+client.synonymSets().upsert("country-synonyms", new SynonymSetCreateSchema().items(Arrays.asList(multiWay, oneWay)));
 ```
 
-### Upsert a single-way synonym
+A search uses the synonym sets listed in its collection's schema (`new CollectionSchema().synonymSets(...)`), plus any it names in the search:
 ```java
-SearchSynonymSchema synonym = new SearchSynonymSchema();
-synonym.root("europe");
-synonym.addSynonymsItem("France").addSynonymsItem("Germany").addSynonymsItem("Sweden");
-
-client.collections("Countries").synonyms().upsert("continent-synonyms",synonym)
+SearchParameters searchParameters = new SearchParameters()
+                                        .q("europe")
+                                        .queryBy("countryName")
+                                        .synonymSets("country-synonyms");
+client.collections("Countries").documents().search(searchParameters);
 ```
 
-### Retrieve a synonym
+### Retrieve a synonym set
 ```java
-client.collections("Countries").synonyms("continent-synonyms").retrieve();
+client.synonymSet("country-synonyms").retrieve();
 ```
 
-### Retrieve all synonyms
+### List all synonym sets
 ```java
-client.collections("Countries").synonyms().retrieve();
+client.synonymSets().retrieve();
 ```
 
-### Delete a synonym
+### Delete a synonym set
 ```java
-client.collections("Countries").synonyms("continent-synonyms").delete();
+client.synonymSet("country-synonyms").delete();
 ```
 
 ### Create snapshot (for backups)
@@ -385,6 +403,28 @@ client.operations.perform("vote");
 ```java
 client.health.retrieve();
 ```
+
+## Using Typesense with AI coding agents
+
+Coding agents write better Typesense code when they read the current docs instead of relying on training data.
+
+- Add this to your project's `AGENTS.md` (or `CLAUDE.md`, `.cursor/rules`, or your agent's equivalent):
+
+  ```markdown
+  This project uses Typesense through the org.typesense:typesense-java Java client (https://github.com/typesense/typesense-java).
+  - Docs index for agents: https://typesense.org/docs/llms.txt
+  - Java examples: on Typesense docs pages that have code samples, replace .html with .java.md, e.g. https://typesense.org/docs/latest/api/search.java.md
+  - Use a search-only API key in any client-side code; keep the admin key on the server.
+  ```
+
+- If you use Typesense Cloud, connect your agent to the [Typesense Cloud MCP server](https://typesense.org/docs/guide/typesense-cloud/mcp-server.html) so it can create clusters and collections, import and search data, and manage API keys, within the permissions you grant when you connect it. In Claude Code, add the server:
+
+  ```shell
+  claude mcp add --transport http typesense-cloud https://cloud.typesense.org/mcp/v1
+  ```
+
+  Then open a new Claude Code session, run `/mcp`, select `typesense-cloud`, and choose Authenticate. The guide covers Codex, Cursor, VS Code, ChatGPT, and other MCP clients.
+
 ## Contributing
 
 Please read [CONTRIBUTING.md](https://github.com/typesense/typesense-java/blob/master/CONTRIBUTING.md) for details on the process for submitting pull requests to this repository.
