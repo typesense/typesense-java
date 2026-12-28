@@ -59,8 +59,8 @@ public class ApiCall {
 
         client = new OkHttpClient()
                 .newBuilder()
-                .connectTimeout(configuration.connectionTimeout.getSeconds(), TimeUnit.SECONDS)
-                .readTimeout(configuration.readTimeout.getSeconds(), TimeUnit.SECONDS)
+                .connectTimeout(configuration.connectionTimeout.toMillis(), TimeUnit.MILLISECONDS)
+                .readTimeout(configuration.readTimeout.toMillis(), TimeUnit.MILLISECONDS)
                 .build();
     }
 
@@ -168,6 +168,7 @@ public class ApiCall {
             Node node = this.getNode();
             String URI = node.baseUrl;
 
+            Response response;
             try {
                 String url = URI + endpoint;
                 String fullUrl = populateQueryParameters(url, queryParameters).toString();
@@ -176,19 +177,7 @@ public class ApiCall {
                         .header(API_KEY_HEADER, apiKey)
                         .build();
 
-                Response response = client.newCall(request).execute();
-
-                if (response.code() < 500) {
-                    // any non-50x status code means that the node is healthy
-                    this.setNodeHealthStatus(node, true);
-                }
-
-                if (response.code() >= 200 && response.code() < 300) {
-                    return handleResponse(response, responseClass);
-                }
-
-                throw getException(response);
-
+                response = client.newCall(request).execute();
             } catch (Exception e) {
                 boolean handleError = (e instanceof ServerError) ||
                         (e instanceof ServiceUnavailable) ||
@@ -211,7 +200,21 @@ public class ApiCall {
                 } catch (InterruptedException ignored) {
 
                 }
+                continue;
             }
+
+            if (response.code() < 500) {
+                // any non-50x status code means that the node is healthy
+                this.setNodeHealthStatus(node, true);
+            }
+
+            if (response.code() >= 200 && response.code() < 300) {
+                // The server accepted the request. Read and decode the body outside the
+                // retry loop so a read timeout cannot replay an accepted request.
+                return handleResponse(response, responseClass);
+            }
+
+            throw getException(response);
         }
 
         throw lastException;
@@ -249,21 +252,18 @@ public class ApiCall {
      */
 
     <T> T handleResponse(Response response, Class<T> responseClass) throws IOException {
-        if (responseClass == null) {
-            try {
-                return (T) mapper.readValue(response.body().string(), HashMap.class);
-            } catch (Exception e) {
-                e.printStackTrace();
+        // Reading the body can time out after a successful status; let that IOException
+        // reach the caller instead of swallowing it and returning null.
+        String body = response.body().string();
+        try {
+            if (responseClass == null) {
+                return (T) mapper.readValue(body, HashMap.class);
+            } else if (responseClass == String.class) {
+                return (T) body;
             }
-        } else {
-            try {
-                if (responseClass == String.class) {
-                    return (T) response.body().string();
-                }
-                return mapper.readValue(response.body().string(), responseClass);
-            } catch (Exception e) {
-                e.printStackTrace();
-            }
+            return mapper.readValue(body, responseClass);
+        } catch (Exception e) {
+            e.printStackTrace();
         }
         return null;
     }
